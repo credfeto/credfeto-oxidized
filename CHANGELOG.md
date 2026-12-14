@@ -16,6 +16,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ### Added
 - Oxidized stack (docker compose + watchtower) backing up the MikroTik switches hourly
 ### Fixed
+- Oxidized crash-loop on 0.38.1: disable oxidized-web via `extensions` instead of `rest: false`
 - The egress script takes a lock and uses a unique temp file so concurrent runs no longer fail
 - `./update` re-runs itself after `git pull`, so update script changes take effect on the same run
 - update: create the local backup repo with `main` as HEAD so the push goes to main, not master
@@ -23,7 +24,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - GitHub push failing with "invalid or unknown remote ssh hostkey": ship GitHub's SSH host keys
 ### Changed
 - All containers use `restart: always` instead of `unless-stopped`, so they come back after a reboot
-- Host egress firewall is one atomic nftables table (`inet oxd_egress`) instead of firewalld policies
+- Host egress firewall is one atomic nftables table (`inet oxd_egress`), not firewalld policies
 - Egress ranges workflow uses the shared commit action instead of git-auto-commit-action
 ### Deprecated
 ### Removed

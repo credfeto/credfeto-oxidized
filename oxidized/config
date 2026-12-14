@@ -9,7 +9,9 @@ threads: 4
 timeout: 30
 retries: 2
 # REST API / web UI off: nothing on this VM needs it and nothing is published.
-rest: false
+extensions:
+  oxidized-web:
+    load: false
 next_adds_job: false
 vars:
   # Key auth only; ./update creates the key pair and prints the public key.
