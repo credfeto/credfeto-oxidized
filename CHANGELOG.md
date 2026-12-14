@@ -24,6 +24,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 ### Changed
 - All containers use `restart: always` instead of `unless-stopped`, so they come back after a reboot
 - Host egress firewall is one atomic nftables table (`inet oxd_egress`) instead of firewalld policies
+- TBD - to be finalized after review
 ### Deprecated
 ### Removed
 ### Deployment Changes
