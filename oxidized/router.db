@@ -1,6 +1,8 @@
-# name:host:model - the devices Oxidized backs up, by their management DNS names
-# (VLAN 27). MikroTik switches: read-only "backup" user, SSH key auth, allowed only from this VM.
-stairs1:stairs-01-main.network.lan:routeros
-stairs2:stairs-02-main.network.lan:routeros
-office:office-main.network.lan:routeros
-bedroom:markbedroom-main.network.lan:routeros
+# name:model - the devices Oxidized backs up. The name is the device's
+# management DNS name (VLAN 27): Oxidized resolves it (resolve_dns), so there is
+# no ip column. MikroTik switches: read-only "backup" user, SSH key auth,
+# allowed only from this VM. Check with oxidized/check-router-db.
+stairs-01-main.network.lan:routeros
+stairs-02-main.network.lan:routeros
+office-main.network.lan:routeros
+markbedroom-main.network.lan:routeros

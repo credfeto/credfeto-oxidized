@@ -25,6 +25,10 @@ OX_UID=$(docker run --rm --entrypoint id "$IMAGE" -u oxidized)
 OX_GID=$(docker run --rm --entrypoint id "$IMAGE" -g oxidized)
 
 install -d -m 0750 "$DATA_DIR" "$DATA_DIR/keys" "$DATA_DIR/crashes" "$DATA_DIR/ssh"
+# Refuse a router.db that doesn't fit the csv map (e.g. a host name in an ip
+# column, which Oxidized ignores, so every node fails and it crash-loops).
+python3 "$BASEDIR/oxidized/check-router-db" oxidized/config oxidized/router.db \
+    || { echo "update: fix oxidized/router.db first" >&2; exit 1; }
 install -m 0640 oxidized/config "$DATA_DIR/config"
 install -m 0640 oxidized/router.db "$DATA_DIR/router.db"
 # libgit2 (githubrepo hook) checks ~/.ssh/known_hosts; mounted read-only.
