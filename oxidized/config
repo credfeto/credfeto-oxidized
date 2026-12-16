@@ -41,10 +41,12 @@ source:
   csv:
     file: /home/oxidized/.config/oxidized/router.db
     delimiter: !ruby/regexp /:/
+    # No ip column: the name is the DNS name and Oxidized resolves it. An ip
+    # column must hold an IP literal (anything else is ignored); see
+    # oxidized/check-router-db.
     map:
       name: 0
-      ip: 1
-      model: 2
+      model: 1
 hooks:
   # Push every stored change to the private backup repo with a write deploy key.
   push_to_github:

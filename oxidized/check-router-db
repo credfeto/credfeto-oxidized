@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+# pylint: disable=invalid-name  # a script, named like the repo's others
+"""Refuses an oxidized/router.db that doesn't match the csv source map.
+
+Oxidized only uses the `ip` column when it parses as an IP literal; anything
+else is silently ignored and the node NAME is resolved instead, so a host name
+in the ip column makes every node fail. This check reads the `map:` block of
+the csv source in oxidized/config and, for every device line in router.db,
+requires: the field count the map needs, a non-empty name and model, and an
+IP literal in the ip column when the map has one.
+
+Usage: check-router-db [config] [router.db]
+"""
+
+import ipaddress
+import re
+import sys
+
+MAP_KEY = re.compile(r"^(\s+)(\w+):\s*(\d+)\s*$")
+
+
+def read_map(config_path):
+    """Returns {key: position} from the csv source's map block."""
+    with open(config_path, encoding="utf-8") as f:
+        lines = f.read().splitlines()
+    mapping = {}
+    in_map = False
+    map_indent = 0
+    for line in lines:
+        if not in_map:
+            if line.strip() == "map:":
+                in_map = True
+                map_indent = len(line) - len(line.lstrip())
+            continue
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        match = MAP_KEY.match(line)
+        if not match or len(match.group(1)) <= map_indent:
+            break
+        mapping[match.group(2)] = int(match.group(3))
+    return mapping
+
+
+def is_ip(value):
+    """True when value is an IP literal, as Oxidized's IPAddr.new needs."""
+    try:
+        ipaddress.ip_address(value.split("/")[0])
+    except ValueError:
+        return False
+    return True
+
+
+def check_line(number, line, mapping):
+    """Returns the problems with one router.db device line."""
+    fields = line.split(":")
+    problems = []
+    width = max(mapping.values()) + 1
+    if len(fields) != width:
+        problems.append(
+            f"line {number}: {len(fields)} fields, the map needs {width}"
+        )
+        return problems
+    for key in ("name", "model"):
+        if key in mapping and not fields[mapping[key]].strip():
+            problems.append(f"line {number}: empty {key}")
+    if "ip" in mapping and not is_ip(fields[mapping["ip"]]):
+        problems.append(
+            f"line {number}: ip column '{fields[mapping['ip']]}' is not an "
+            "IP address (Oxidized would ignore it and resolve the name)"
+        )
+    return problems
+
+
+def main(argv):
+    """Checks router.db against the map; exits 1 on any problem."""
+    config_path = argv[1] if len(argv) > 1 else "oxidized/config"
+    db_path = argv[2] if len(argv) > 2 else "oxidized/router.db"
+    mapping = read_map(config_path)
+    if "name" not in mapping:
+        print(f"check-router-db: no csv map with name in {config_path}")
+        return 1
+    problems = []
+    devices = 0
+    with open(db_path, encoding="utf-8") as f:
+        for number, raw in enumerate(f, start=1):
+            line = raw.rstrip("\n")
+            if not line.strip() or line.lstrip().startswith("#"):
+                continue
+            devices += 1
+            problems += check_line(number, line, mapping)
+    if devices == 0:
+        problems.append("no devices")
+    for problem in problems:
+        print(f"check-router-db: {db_path} {problem}")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

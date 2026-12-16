@@ -20,8 +20,10 @@ The first `./update` creates two SSH key pairs in `DATA_DIR/keys` and prints the
 - `devices_ed25519.pub`: add it to the read-only `backup` user on each device in `oxidized/router.db`.
 - `deploy_ed25519.pub`: add it to `dnyw4l3n13/network-config` as a deploy key **with write access**.
 
-Devices are listed in `oxidized/router.db` by their management DNS names (not addresses); settings are
-in `oxidized/config`. Edit them here and run `./update` again.
+Devices are listed in `oxidized/router.db` as `name:model`, the name being the management DNS name, which
+Oxidized resolves itself; there is no ip column (Oxidized ignores anything there that isn't an IP address and
+resolves the name instead). Settings are in `oxidized/config`. Edit them here and run `./update` again;
+it runs `oxidized/check-router-db` first and refuses a `router.db` that doesn't fit the csv source map.
 
 ## Host firewall
 

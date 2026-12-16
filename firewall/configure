@@ -51,12 +51,12 @@ if [ "$(env_value OXIDIZED_FIREWALL_ENFORCE)" = "true" ]; then
     ENFORCE="true"
 fi
 
-# The network devices Oxidized backs up over SSH: the hosts (DNS names or
-# addresses) in ../oxidized/router.db, read on every run (../update re-runs
+# The network devices Oxidized backs up over SSH: the node names (DNS names,
+# the first field) in ../oxidized/router.db, read on every run (../update re-runs
 # this after a router.db change, as it does for the rest of the config) and
 # handed to firewall/egress in /var/lib/credfeto-oxidized/egress-devices,
 # which resolves the names on every run.
-DEVICES="$(sed -n 's/^[^#][^:]*:\([^:]*\):.*/\1/p' "${SCRIPT_DIR}/../oxidized/router.db")"
+DEVICES="$(sed -n '/^[[:space:]]*#/d; s/^\([^:]*\):.*/\1/p' "${SCRIPT_DIR}/../oxidized/router.db")"
 [ -n "${DEVICES}" ] || die "no device hosts in oxidized/router.db"
 
 # --- Retire the firewalld policies and ipsets an earlier version used. Their
