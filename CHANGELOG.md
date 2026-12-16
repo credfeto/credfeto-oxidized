@@ -23,6 +23,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - update: key comments use `uname -n` (Arch has no `hostname` binary)
 - GitHub push failing with "invalid or unknown remote ssh hostkey": ship GitHub's SSH host keys
 ### Changed
+- Switches backed up by their VLAN 27 DNS names; the egress firewall resolves router.db hosts
 - All containers use `restart: always` instead of `unless-stopped`, so they come back after a reboot
 - Host egress firewall is one atomic nftables table (`inet oxd_egress`), not firewalld policies
 - Egress ranges workflow uses the shared commit action instead of git-auto-commit-action
