@@ -8,17 +8,6 @@
 name: credfeto-oxidized
 
 services:
-  watchtower:
-    image: nickfedor/watchtower:latest
-    container_name: watchtower
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-    restart: always
-    environment:
-      WATCHTOWER_NOTIFICATIONS_HOSTNAME: oxidized
-      WATCHTOWER_CLEANUP: "true"
-      WATCHTOWER_SCHEDULE: "${WATCHTOWER_SCHEDULE:-0 52 * * * *}"
-
   oxidized:
     image: oxidized/oxidized:${OXIDIZED_TAG:-latest}
     container_name: oxidized

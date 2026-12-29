@@ -29,12 +29,15 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - All containers use `restart: always` instead of `unless-stopped`, so they come back after a reboot
 - Host egress firewall is one atomic nftables table (`inet oxd_egress`), not firewalld policies
 - Egress ranges workflow uses the shared commit action instead of git-auto-commit-action
+- Replaced Watchtower with oxidized-update.timer, which runs ./update hourly at UPDATE_MINUTE (#22)
 ### Deprecated
 ### Removed
 ### Deployment Changes
 
 <!--
-Releases that have at least been deployed to staging, BUT NOT necessarily released to live.  Changes should be moved from [Unreleased] into here as they are merged into the appropriate release branch
+Releases that have at least been deployed to staging, BUT NOT necessarily released to live.
+Changes should be moved from [Unreleased] into here as they are merged into the appropriate
+release branch
 -->
 
 ## [0.0.0] - Project created

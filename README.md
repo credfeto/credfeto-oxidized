@@ -25,6 +25,34 @@ Oxidized resolves itself; there is no ip column (Oxidized ignores anything there
 resolves the name instead). Settings are in `oxidized/config`. Edit them here and run `./update` again;
 it runs `oxidized/check-router-db` first and refuses a `router.db` that doesn't fit the csv source map.
 
+## Scheduled updates
+
+`update` installs and enables `oxidized-update.timer`, which runs `update` as root through `oxidized-update.service` once an hour, at a fixed minute with no random delay. Nothing else updates the containers.
+
+Each run:
+
+1. Pulls the checkout (`git pull --ff-only`) and, when that brought new commits, re-runs the new `update` once.
+2. Pulls the images (`docker compose pull`), runs `docker compose up -d --remove-orphans`, which recreates only the containers whose image or config changed, and prunes the replaced images. A run with nothing new recreates nothing.
+3. When run by hand, or when the pull brought new commits, also refreshes the runtime config in `DATA_DIR` (after `oxidized/check-router-db`) and runs `firewall/configure`.
+4. Exits non-zero on any failure, so a failed run shows in `systemctl --failed`.
+
+A manual `update` and the timer both hold `/run/oxidized-update.lock`, so they never overlap: a manual run while the timer's run is active stops with an error, and a timer run while another is active is skipped. When the checkout is not owned by root, `update` runs git as the checkout's owner, so the scheduled pull leaves no root-owned files in the checkout.
+
+| Variable        | Required | Default                               | Description                                                             |
+|-----------------|----------|---------------------------------------|-------------------------------------------------------------------------|
+| `UPDATE_MINUTE` | No       | minute of `WATCHTOWER_SCHEDULE`, `00` | Minute past each hour (`0`-`59`) at which `oxidized-update.timer` runs. |
+
+When `UPDATE_MINUTE` is unset, the minute comes from the minute field of an old `WATCHTOWER_SCHEDULE` still in `.env` (`0 52 * * * *` or `52 * * * *` gives minute `52`), so the host keeps its old Watchtower slot without an `.env` edit; with neither set, the timer runs on the hour. A value that is not a single minute (`*/5`, a list, `60`) makes `update` fail and asks for `UPDATE_MINUTE`. After changing `UPDATE_MINUTE`, run `./update` to apply it.
+
+To update by hand and check the timer, as root:
+
+```sh
+cd /root/credfeto-oxidized
+./update
+systemctl list-timers oxidized-update.timer
+journalctl -u oxidized-update.service --since -1d
+```
+
 ## Host firewall
 
 `update` runs `firewall/configure`, which locks the host's egress down with one nftables table, `inet oxd_egress`, built and loaded by `firewall/egress`:
@@ -32,7 +60,7 @@ it runs `oxidized/check-router-db` first and refuses a `router.db` that doesn't 
 | Chain        | Traffic                     | Allowed                                                                                                                                                                                     |
 |--------------|-----------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | `host_out`   | host -> anywhere            | DNS to the fleet's DNS servers, NTP to the router, HTTPS to the proxies, journald uploads to monitoring, GitHub, ghcr.io, Docker Hub, Cloudflare, chaotic-aur, pkgstats, the Arch WKD, ICMP |
-| `docker_fwd` | containers -> outside world | DNS, HTTPS to the proxies, SSH to the devices in `oxidized/router.db`, GitHub over SSH (the backup push), Docker Hub and Cloudflare (Watchtower)                                            |
+| `docker_fwd` | containers -> outside world | DNS, HTTPS to the proxies, SSH to the devices in `oxidized/router.db`, GitHub over SSH (the backup push), Docker Hub and Cloudflare (left from Watchtower)                                  |
 
 Ingress needs nothing extra: no ports are published, and SSH is left to the host's base configuration. A device added to `oxidized/router.db` is allowed by the next `./update`; `firewall/egress` re-resolves the device names every 10 minutes (keeping the last good answer if a name doesn't resolve), so an address change needs no `./update`.
 
@@ -41,7 +69,7 @@ The whole table, address sets included, is replaced in a single `nft -f` transac
 Two timers keep it current:
 
 - `oxidized-egress-refresh.timer` (30 seconds after boot, then every 10 minutes) rebuilds the table's address sets for destinations without a stable address: names resolved from DNS (a name that does not resolve keeps its last good addresses), plus GitHub's and Cloudflare's published ranges (`firewall/github-egress-ranges` and `firewall/cloudflare-egress-ranges`). It only loads the table when it differs from the loaded one.
-- `oxidized-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container and device list changes still wait for `update`.
+- `oxidized-firewall-sync.timer` (every 15 minutes) pulls the checkout and re-runs `firewall/configure` when anything under `firewall/` changed since the commit it last applied. Container, compose and device list changes are applied by `oxidized-update.timer` (see [Scheduled updates](#scheduled-updates)).
 
 The `Repo: Update egress ranges` workflow regenerates the two range files daily and commits any change to main, refusing a list that has shrunk by more than a fifth.
 
