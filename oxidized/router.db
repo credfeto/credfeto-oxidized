@@ -5,4 +5,5 @@
 stairs-01-main.network.lan:routeros
 stairs-02-main.network.lan:routeros
 office-main.network.lan:routeros
+office-24port-main.network.lan:routeros
 markbedroom-main.network.lan:routeros

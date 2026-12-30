@@ -14,6 +14,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - Firewall: the reverse proxies' DMZ VLAN addresses are allowed alongside their Servers VLAN ones
 - Host egress lockdown (`firewall/configure`), observe-only until `OXIDIZED_FIREWALL_ENFORCE=true`
 ### Added
+- router.db: back up the office-24port switch (office-24port-main.network.lan)
 - Oxidized stack (docker compose + watchtower) backing up the MikroTik switches hourly
 ### Fixed
 - router.db names devices by DNS name, no ip column; ./update refuses one the csv map can't use
