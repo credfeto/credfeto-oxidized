@@ -1,56 +1,240 @@
 #! /bin/sh
-# Pull the repo, refresh the runtime config in DATA_DIR, create the SSH keys on
-# first run and (re)start the stack. Run as root from the checkout.
+# Brings the oxidized host up to date with this repo and its images: pulls the
+# checkout (re-running itself once if that changed it), refreshes the runtime
+# config in DATA_DIR, creates the SSH keys on first run, pulls the images and
+# recreates only the containers whose image or config changed, then applies the
+# host firewall. Run as root from the checkout.
+#
+# oxidized-update.timer runs it as root every hour at UPDATE_MINUTE (see
+# README.md, "Scheduled updates"); this script installs and enables that timer
+# itself. A manual run and the timer never overlap: both hold
+# /run/oxidized-update.lock.
+#
+# A run from the timer that pulls no new commits only pulls the images and
+# recreates what changed; it skips the config copy and the firewall (which
+# oxidized-firewall-sync.timer keeps current). A manual run, or any run that
+# pulled new commits, does the lot. Any failure exits non-zero, so a failed
+# scheduled run shows in `systemctl --failed`.
 set -eu
-BASEDIR=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
-cd "$BASEDIR"
-[ -f .env ] || { echo "update: create .env from example.env first" >&2; exit 1; }
+
+die() {
+    echo "update: $*" >&2
+    exit 1
+}
+
 env_value() { sed -n "s/^$1=//p" .env | tail -n 1; }
 
-# sh has already parsed this script, so changes the pull brings to it would
-# only take effect on the next run. Re-run the freshly pulled copy once.
-if [ "${UPDATE_ALREADY_PULLED:-}" != "1" ]; then
-    git pull --ff-only
-    UPDATE_ALREADY_PULLED=1 exec "$(readlink -f "$0")" "$@"
-fi
-DATA_DIR=$(env_value DATA_DIR)
-DATA_DIR=${DATA_DIR:-/var/lib/credfeto-oxidized}
-IMAGE="oxidized/oxidized:$(env_value OXIDIZED_TAG)"
-[ "$IMAGE" = "oxidized/oxidized:" ] && IMAGE=oxidized/oxidized:latest
+# $1 trimmed and without one pair of surrounding quotes.
+unquote() {
+    printf '%s\n' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+        -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'$/\1/"
+}
 
-docker compose pull
-# The container runs as its own unprivileged user; take the uid from the image
-# rather than hard-coding it, so DATA_DIR stays writable across image changes.
-OX_UID=$(docker run --rm --entrypoint id "$IMAGE" -u oxidized)
-OX_GID=$(docker run --rm --entrypoint id "$IMAGE" -g oxidized)
+# Prints the minute (00-59) oxidized-update.timer fires at: UPDATE_MINUTE, else
+# the minute field of the host's old WATCHTOWER_SCHEDULE (a 6-field cron with
+# seconds, "0 52 * * * *", or a 5-field one, "52 * * * *"), so a host keeps its
+# old slot without an .env edit; else DEFAULT_UPDATE_MINUTE.
+update_minute() {
+    minute="$(unquote "$(env_value UPDATE_MINUTE)")"
+    source_name="UPDATE_MINUTE"
 
-install -d -m 0750 "$DATA_DIR" "$DATA_DIR/keys" "$DATA_DIR/crashes" "$DATA_DIR/ssh"
-# Refuse a router.db that doesn't fit the csv map (e.g. a host name in an ip
-# column, which Oxidized ignores, so every node fails and it crash-loops).
-python3 "$BASEDIR/oxidized/check-router-db" oxidized/config oxidized/router.db \
-    || { echo "update: fix oxidized/router.db first" >&2; exit 1; }
-install -m 0640 oxidized/config "$DATA_DIR/config"
-install -m 0640 oxidized/router.db "$DATA_DIR/router.db"
-# libgit2 (githubrepo hook) checks ~/.ssh/known_hosts; mounted read-only.
-install -m 0644 oxidized/known_hosts "$DATA_DIR/ssh/known_hosts"
+    if [ -z "${minute}" ]; then
+        schedule="$(unquote "$(env_value WATCHTOWER_SCHEDULE)")"
+        source_name="WATCHTOWER_SCHEDULE"
 
-for key in devices deploy; do
-    if [ ! -f "$DATA_DIR/keys/${key}_ed25519" ]; then
-        ssh-keygen -q -t ed25519 -N "" -C "oxidized-$key@$(uname -n)" -f "$DATA_DIR/keys/${key}_ed25519"
-        echo "update: created $key key. Public key:"
-        cat "$DATA_DIR/keys/${key}_ed25519.pub"
+        # The fields hold '*', which must not glob.
+        set -f
+        # shellcheck disable=SC2086 # intentional word splitting into the cron fields
+        set -- ${schedule}
+        set +f
+
+        case "$#" in
+            6) minute="$2" ;;
+            5) minute="$1" ;;
+            0) minute="" ;;
+            *) die "WATCHTOWER_SCHEDULE in .env is not a 5 or 6 field cron expression - set UPDATE_MINUTE" ;;
+        esac
     fi
-done
-chmod 0600 "$DATA_DIR"/keys/*_ed25519
-# Oxidized commits to HEAD and the githubrepo hook pushes that branch. Create the
-# local repo with main as HEAD so backups land on main, not a new master branch.
-[ -d "$DATA_DIR/network-config.git" ] || git init -q --bare -b main "$DATA_DIR/network-config.git"
-chown -R "$OX_UID:$OX_GID" "$DATA_DIR"
 
-docker compose up -d
+    if [ -z "${minute}" ]; then
+        minute="${DEFAULT_UPDATE_MINUTE}"
+        source_name="the default"
+    fi
 
-# Egress lockdown (firewalld policies); observation mode unless
-# OXIDIZED_FIREWALL_ENFORCE=true in .env. Runs after the containers exist,
-# because Docker creates the docker zone the policies refer to. See README.md,
-# "Host firewall".
-"$BASEDIR/firewall/configure"
+    case "${minute}" in
+        [0-9]) minute="0${minute}" ;;
+        [0-5][0-9]) ;;
+        *) die "the update minute from ${source_name} is '${minute}', not a single minute 0-59 - set UPDATE_MINUTE in .env" ;;
+    esac
+
+    printf '%s\n' "${minute}"
+}
+
+# Runs git in the checkout. When the checkout belongs to someone other than
+# root, git runs as its owner, so a scheduled pull neither trips git's
+# safe.directory ownership check nor leaves root-owned files in .git.
+repo_git() {
+    if [ "${REPO_OWNER}" != "root" ]; then
+        command -v runuser > /dev/null 2>&1 || die "runuser is required to run git as ${REPO_OWNER}"
+        owner_home="$(getent passwd "${REPO_OWNER}" | cut -d: -f6)"
+        [ -n "${owner_home}" ] || die "could not find the home directory of ${REPO_OWNER}"
+        runuser -u "${REPO_OWNER}" -- env HOME="${owner_home}" git -C "${BASEDIR}" "$@"
+    else
+        git -C "${BASEDIR}" "$@"
+    fi
+}
+
+# Installs a unit file when it differs from the installed one. Prints its name
+# when it changed.
+install_unit() {
+    source_file="$1"
+    unit="$2"
+    target="${SYSTEMD_DIR}/${unit}"
+
+    if [ -f "${target}" ] && cmp -s "${source_file}" "${target}"; then
+        return
+    fi
+
+    install -m 644 "${source_file}" "${target}" || die "failed to install ${target}"
+    printf '%s\n' "${unit}"
+}
+
+ensure_update_timer() {
+    ln -sfn "${SELF}" "${UPDATE_LINK}" || die "failed to link ${UPDATE_LINK}"
+
+    timer_tmp="$(mktemp "${TMPDIR:-/tmp}/oxidized-update.timer.XXXXXX")" || die "failed to create a temporary file"
+    trap 'rm -f "${timer_tmp}"' EXIT HUP INT TERM
+    sed -e "s|@UPDATE_MINUTE@|${UPDATE_AT}|g" "${BASEDIR}/systemd/oxidized-update.timer" > "${timer_tmp}" \
+        || die "failed to render oxidized-update.timer"
+
+    changed="$(install_unit "${BASEDIR}/systemd/oxidized-update.service" oxidized-update.service)"
+    changed="${changed}$(install_unit "${timer_tmp}" oxidized-update.timer)"
+
+    rm -f "${timer_tmp}"
+    trap - EXIT HUP INT TERM
+
+    if [ -n "${changed}" ]; then
+        echo "update: installing oxidized-update.timer (hourly at minute ${UPDATE_AT})"
+        systemctl daemon-reload || die "failed to reload systemd"
+        systemctl enable oxidized-update.timer > /dev/null 2>&1 || die "failed to enable oxidized-update.timer"
+        # Restarting the timer leaves a running oxidized-update.service alone.
+        systemctl restart oxidized-update.timer || die "failed to start oxidized-update.timer"
+        return
+    fi
+
+    systemctl is-enabled --quiet oxidized-update.timer \
+        || systemctl enable oxidized-update.timer > /dev/null 2>&1 || die "failed to enable oxidized-update.timer"
+    systemctl is-active --quiet oxidized-update.timer \
+        || systemctl start oxidized-update.timer || die "failed to start oxidized-update.timer"
+}
+
+# The runtime config, SSH keys and local backup repo in DATA_DIR, then the
+# containers and the host firewall.
+install_stack() {
+    DATA_DIR=$(env_value DATA_DIR)
+    DATA_DIR=${DATA_DIR:-/var/lib/credfeto-oxidized}
+    IMAGE="oxidized/oxidized:$(env_value OXIDIZED_TAG)"
+    [ "$IMAGE" = "oxidized/oxidized:" ] && IMAGE=oxidized/oxidized:latest
+    docker compose pull
+    # The container runs as its own unprivileged user; take the uid from the image
+    # rather than hard-coding it, so DATA_DIR stays writable across image changes.
+    OX_UID=$(docker run --rm --entrypoint id "$IMAGE" -u oxidized)
+    OX_GID=$(docker run --rm --entrypoint id "$IMAGE" -g oxidized)
+    install -d -m 0750 "$DATA_DIR" "$DATA_DIR/keys" "$DATA_DIR/crashes" "$DATA_DIR/ssh"
+    # Refuse a router.db that doesn't fit the csv map (e.g. a host name in an ip
+    # column, which Oxidized ignores, so every node fails and it crash-loops).
+    python3 "$BASEDIR/oxidized/check-router-db" oxidized/config oxidized/router.db \
+        || die "fix oxidized/router.db first"
+    install -m 0640 oxidized/config "$DATA_DIR/config"
+    install -m 0640 oxidized/router.db "$DATA_DIR/router.db"
+    # libgit2 (githubrepo hook) checks ~/.ssh/known_hosts; mounted read-only.
+    install -m 0644 oxidized/known_hosts "$DATA_DIR/ssh/known_hosts"
+    for key in devices deploy; do
+        if [ ! -f "$DATA_DIR/keys/${key}_ed25519" ]; then
+            ssh-keygen -q -t ed25519 -N "" -C "oxidized-$key@$(uname -n)" -f "$DATA_DIR/keys/${key}_ed25519"
+            echo "update: created $key key. Public key:"
+            cat "$DATA_DIR/keys/${key}_ed25519.pub"
+        fi
+    done
+    chmod 0600 "$DATA_DIR"/keys/*_ed25519
+    # Oxidized commits to HEAD and the githubrepo hook pushes that branch. Create the
+    # local repo with main as HEAD so backups land on main, not a new master branch.
+    [ -d "$DATA_DIR/network-config.git" ] || git init -q --bare -b main "$DATA_DIR/network-config.git"
+    chown -R "$OX_UID:$OX_GID" "$DATA_DIR"
+    # --remove-orphans takes away containers of services no longer in
+    # docker-compose.yml (the old watchtower one).
+    docker compose up -d --remove-orphans
+    # Watchtower used to clean up the replaced images.
+    docker image prune -f > /dev/null || die "failed to prune old images"
+    # Egress lockdown (nftables table); observation mode unless
+    # OXIDIZED_FIREWALL_ENFORCE=true in .env. Runs after the containers exist.
+    # See README.md, "Host firewall".
+    "$BASEDIR/firewall/configure"
+}
+
+SELF="$(readlink -f "$0")"
+BASEDIR="$(dirname "${SELF}")"
+# Keep in sync with systemd/oxidized-update.service.
+LOCK_FILE="/run/oxidized-update.lock"
+UPDATE_LINK="/usr/local/sbin/oxidized-update"
+SYSTEMD_DIR="/etc/systemd/system"
+DEFAULT_UPDATE_MINUTE="00"
+
+# --- Main
+cd "$BASEDIR"
+[ "$(id -u)" -eq 0 ] || die "must run as root"
+[ -f .env ] || die "create .env from example.env first"
+command -v git > /dev/null 2>&1 || die "git is required"
+command -v docker > /dev/null 2>&1 || die "docker is required"
+command -v flock > /dev/null 2>&1 || die "flock is required"
+
+# Fail on a bad UPDATE_MINUTE before changing anything.
+UPDATE_AT="$(update_minute)" || exit 1
+
+# --- One run at a time. oxidized-update.service takes the lock itself and sets
+# OXIDIZED_UPDATE_LOCKED; a manual run takes it here and runs this script
+# again under it.
+if [ "${OXIDIZED_UPDATE_LOCKED:-}" != "1" ]; then
+    lock_status=0
+    OXIDIZED_UPDATE_LOCKED=1 flock -n -E 75 "${LOCK_FILE}" "${SELF}" "$@" || lock_status=$?
+    [ "${lock_status}" -ne 75 ] || die "another update is already running (${LOCK_FILE} is locked)"
+    exit "${lock_status}"
+fi
+
+REPO_OWNER="$(stat -c %U "${BASEDIR}/.git")" || die "could not find the owner of ${BASEDIR}/.git"
+if [ "${REPO_OWNER}" != "root" ]; then
+    # Root's own read-only git calls in this run (firewall/configure records
+    # the applied commit) would trip safe.directory on a checkout root doesn't own.
+    GIT_CONFIG_COUNT=1
+    GIT_CONFIG_KEY_0=safe.directory
+    GIT_CONFIG_VALUE_0="${BASEDIR}"
+    export GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0
+fi
+
+# --- Pull the checkout. sh has already parsed this script, so a pull that
+# changed it re-runs the new copy once, and the rest of the run is the new
+# script.
+if [ "${OXIDIZED_UPDATE_PULLED:-}" != "1" ]; then
+    before="$(repo_git rev-parse HEAD)" || die "failed to read the current commit"
+    repo_git pull --ff-only --quiet || die "failed to pull latest changes"
+    after="$(repo_git rev-parse HEAD)" || die "failed to read the current commit"
+
+    if [ "${before}" != "${after}" ]; then
+        echo "update: repo updated from ${before} to ${after}; re-running the new ./update"
+        exec env OXIDIZED_UPDATE_PULLED=1 OXIDIZED_UPDATE_CHANGED=1 "${SELF}" "$@"
+    fi
+fi
+
+# --- Bring the stack up to date. A scheduled run with no new commits only
+# pulls the images and recreates what changed.
+if [ "${OXIDIZED_UPDATE_CHANGED:-}" = "1" ] || [ "${OXIDIZED_UPDATE_TRIGGER:-manual}" != "timer" ]; then
+    install_stack
+else
+    docker compose pull --quiet || die "failed to pull docker images"
+    docker compose up -d --remove-orphans || die "failed to start docker compose services"
+    docker image prune -f > /dev/null || die "failed to prune old images"
+fi
+
+ensure_update_timer
+
+echo "update: done"
