@@ -10,11 +10,11 @@
 # itself. A manual run and the timer never overlap: both hold
 # /run/oxidized-update.lock.
 #
-# A run from the timer that pulls no new commits only pulls the images and
-# recreates what changed; it skips the config copy and the firewall (which
-# oxidized-firewall-sync.timer keeps current). A manual run, or any run that
-# pulled new commits, does the lot. Any failure exits non-zero, so a failed
-# scheduled run shows in `systemctl --failed`.
+# A manual run, or any run where the checkout is at a commit this script has
+# not applied yet, does the lot. A run from the timer with nothing new only
+# pulls the images and recreates what changed; it skips the config copy and the
+# firewall (which oxidized-firewall-sync.timer keeps current). Any failure exits
+# non-zero, so a failed scheduled run shows in `systemctl --failed`.
 set -eu
 
 die() {
@@ -179,6 +179,9 @@ LOCK_FILE="/run/oxidized-update.lock"
 UPDATE_LINK="/usr/local/sbin/oxidized-update"
 SYSTEMD_DIR="/etc/systemd/system"
 DEFAULT_UPDATE_MINUTE="00"
+# The commit the last successful run applied. Root-owned, and outside the
+# default DATA_DIR, which ./update hands to the container's user.
+APPLIED_HEAD_FILE="/var/lib/oxidized-update/update-applied-head"
 
 # --- Main
 cd "$BASEDIR"
@@ -221,13 +224,23 @@ if [ "${OXIDIZED_UPDATE_PULLED:-}" != "1" ]; then
 
     if [ "${before}" != "${after}" ]; then
         echo "update: repo updated from ${before} to ${after}; re-running the new ./update"
-        exec env OXIDIZED_UPDATE_PULLED=1 OXIDIZED_UPDATE_CHANGED=1 "${SELF}" "$@"
+        exec env OXIDIZED_UPDATE_PULLED=1 "${SELF}" "$@"
     fi
 fi
 
-# --- Bring the stack up to date. A scheduled run with no new commits only
-# pulls the images and recreates what changed.
-if [ "${OXIDIZED_UPDATE_CHANGED:-}" = "1" ] || [ "${OXIDIZED_UPDATE_TRIGGER:-manual}" != "timer" ]; then
+# --- firewall-sync pulls this checkout too, so "new commits" means a HEAD this
+# script has not applied yet, not just what this run's pull brought.
+head="$(repo_git rev-parse HEAD)" || die "failed to read the current commit"
+applied="$(cat "${APPLIED_HEAD_FILE}" 2> /dev/null || true)"
+
+setup=0
+if [ "${head}" != "${applied}" ] || [ "${OXIDIZED_UPDATE_TRIGGER:-manual}" != "timer" ]; then
+    setup=1
+fi
+
+# --- Bring the stack up to date. A scheduled run with nothing new only pulls
+# the images and recreates what changed.
+if [ "${setup}" = "1" ]; then
     install_stack
 else
     docker compose pull --quiet || die "failed to pull docker images"
@@ -236,5 +249,10 @@ else
 fi
 
 ensure_update_timer
+
+# Only a run that got this far records HEAD, so a failed run sets up again on
+# the next one.
+install -d -m 755 "$(dirname "${APPLIED_HEAD_FILE}")" || die "failed to create $(dirname "${APPLIED_HEAD_FILE}")"
+printf '%s\n' "${head}" > "${APPLIED_HEAD_FILE}" || die "failed to record the applied commit"
 
 echo "update: done"

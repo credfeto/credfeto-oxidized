@@ -33,8 +33,9 @@ Each run:
 
 1. Pulls the checkout (`git pull --ff-only`) and, when that brought new commits, re-runs the new `update` once.
 2. Pulls the images (`docker compose pull`), runs `docker compose up -d --remove-orphans`, which recreates only the containers whose image or config changed, and prunes the replaced images. A run with nothing new recreates nothing.
-3. When run by hand, or when the pull brought new commits, also refreshes the runtime config in `DATA_DIR` (after `oxidized/check-router-db`) and runs `firewall/configure`.
-4. Exits non-zero on any failure, so a failed run shows in `systemctl --failed`.
+3. When run by hand, or when the checkout is at a commit `update` has not applied yet (`oxidized-firewall-sync.timer` pulls it too), also refreshes the runtime config in `DATA_DIR` (after `oxidized/check-router-db`) and runs `firewall/configure`.
+4. Records the commit it applied in `/var/lib/oxidized-update/update-applied-head` (root-owned, outside `DATA_DIR`) as its last step, so a run that fails sets up the host again on the next run. The first run with no such file sets up the host once.
+5. Exits non-zero on any failure, so a failed run shows in `systemctl --failed`.
 
 A manual `update`, the timer and `oxidized-firewall-sync` all hold `/run/oxidized-update.lock`, so no two of them pull the checkout at once: a manual run while another holds it stops with an error, a timer run waits up to 2 minutes and is then skipped, and a firewall sync that finds it held is skipped. When the checkout is not owned by root, `update` runs git as the checkout's owner, so the scheduled pull leaves no root-owned files in the checkout.
 
