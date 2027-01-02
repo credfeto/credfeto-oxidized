@@ -25,6 +25,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - update: create the local backup repo with `main` as HEAD so the push goes to main, not master
 - update: key comments use `uname -n` (Arch has no `hostname` binary)
 - GitHub push failing with "invalid or unknown remote ssh hostkey": ship GitHub's SSH host keys
+- update: a timer run sets up the host for any commit not yet applied, not only its own pull
 ### Changed
 - Switches backed up by their VLAN 27 DNS names; the egress firewall resolves router.db hosts
 - All containers use `restart: always` instead of `unless-stopped`, so they come back after a reboot
