@@ -174,7 +174,7 @@ install_stack() {
 
 SELF="$(readlink -f "$0")"
 BASEDIR="$(dirname "${SELF}")"
-# Keep in sync with systemd/oxidized-update.service.
+# Keep in sync with systemd/oxidized-update.service and firewall/sync.
 LOCK_FILE="/run/oxidized-update.lock"
 UPDATE_LINK="/usr/local/sbin/oxidized-update"
 SYSTEMD_DIR="/etc/systemd/system"

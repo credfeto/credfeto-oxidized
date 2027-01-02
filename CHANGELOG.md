@@ -17,6 +17,7 @@ Please ADD ALL Changes to the UNRELEASED SECTION and not a specific release
 - router.db: back up the office-24port switch (office-24port-main.network.lan)
 - Oxidized stack (docker compose + watchtower) backing up the MikroTik switches hourly
 ### Fixed
+- update: firewall sync takes the ./update lock before its pull, so the two pulls never race
 - router.db names devices by DNS name, no ip column; ./update refuses one the csv map can't use
 - Oxidized crash-loop on 0.38.1: disable oxidized-web via `extensions` instead of `rest: false`
 - The egress script takes a lock and uses a unique temp file so concurrent runs no longer fail

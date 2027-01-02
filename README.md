@@ -36,7 +36,7 @@ Each run:
 3. When run by hand, or when the pull brought new commits, also refreshes the runtime config in `DATA_DIR` (after `oxidized/check-router-db`) and runs `firewall/configure`.
 4. Exits non-zero on any failure, so a failed run shows in `systemctl --failed`.
 
-A manual `update` and the timer both hold `/run/oxidized-update.lock`, so they never overlap: a manual run while the timer's run is active stops with an error, and a timer run while another is active is skipped. When the checkout is not owned by root, `update` runs git as the checkout's owner, so the scheduled pull leaves no root-owned files in the checkout.
+A manual `update`, the timer and `oxidized-firewall-sync` all hold `/run/oxidized-update.lock`, so no two of them pull the checkout at once: a manual run while another holds it stops with an error, a timer run waits up to 2 minutes and is then skipped, and a firewall sync that finds it held is skipped. When the checkout is not owned by root, `update` runs git as the checkout's owner, so the scheduled pull leaves no root-owned files in the checkout.
 
 | Variable        | Required | Default                               | Description                                                             |
 |-----------------|----------|---------------------------------------|-------------------------------------------------------------------------|
